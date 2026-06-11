@@ -83,7 +83,7 @@ define {
 	\*
 	\* Algorithm invariants
 	\*
-		\* Only when checking CnP; flush_tlb_all() must be used
+		\* Only when checking CnP; local TLBI covers the shared TLB
 	UniqueASIDAllCPUs ==	\/ ~CnP
 				\/ \A t1, t2 \in tlb :
 					(t1.task # t2.task) <=> (t1.asid # t2.asid)
@@ -148,12 +148,18 @@ macro cmpxchg(v, o, n) {
 \* any CPU as such entries can be speculatively loaded
 macro flush_tlb_all() {
 	tlb := {MakeTlbEntry(ActiveTask(c), ActiveAsid(c), c) :
-		     c \in {c1 \in DOMAIN active_mm : ActiveTask(c1) # 0}};
+		     c \in {c1 \in DOMAIN active_mm :
+			ActiveTask(c1) # 0 /\ pte[ActiveTask(c1)] = "mapped"}};
 }
 
-\* Remove entries for the current CPU other than the active task
+\* Remove entries for the current CPU other than the active task. With CnP,
+\* the model assumes all CPUs share the same TLB, so a local TLBI has the
+\* same effect as a broadcast TLBI.
 macro local_flush_tlb_all() {
-	tlb := {t \in tlb : t.cpu # self \/ t.task = ActiveTask(self)};
+	if (CnP)
+		flush_tlb_all();
+	else
+		tlb := {t \in tlb : t.cpu # self \/ t.task = ActiveTask(self)};
 }
 
 \* Remove entries corresponding to the given ASID
@@ -300,10 +306,7 @@ check_and_switch_context_ret_new_context:
 tlb_flush_pending:
 	if (tlb_flush_pending[self]) {
 		tlb_flush_pending[self] := FALSE;
-		if (CnP)
-			flush_tlb_all();
-		else
-			local_flush_tlb_all();
+		local_flush_tlb_all();
 	};
 set_active_asids:
 	active_asids[self] := asid;
@@ -352,22 +355,22 @@ sched_loop:
 	}
 }
 } *)
-\* BEGIN TRANSLATION - the hash of the PCal code: PCal-f21ad0e8c89501fb06f50a5b8b5a9b1f
-\* Label flush_context of procedure flush_context at line 182 col 9 changed to flush_context_
-\* Label check_update_reserved_asid of procedure check_update_reserved_asid at line 206 col 9 changed to check_update_reserved_asid_
-\* Label new_context of procedure new_context at line 224 col 9 changed to new_context_
-\* Label check_and_switch_context of procedure check_and_switch_context at line 276 col 9 changed to check_and_switch_context_
-\* Label tlb_flush_pending of procedure check_and_switch_context at line 301 col 9 changed to tlb_flush_pending_
-\* Label ttu of process ttu at line 338 col 9 changed to ttu_
-\* Procedure variable asid of procedure flush_context at line 179 col 19 changed to asid_
-\* Procedure variable cpu of procedure flush_context at line 179 col 25 changed to cpu_
-\* Procedure variable cpus of procedure flush_context at line 179 col 30 changed to cpus_
-\* Procedure variable asid of procedure new_context at line 221 col 19 changed to asid_n
-\* Procedure variable newasid of procedure new_context at line 221 col 25 changed to newasid_
-\* Procedure variable asid of procedure check_and_switch_context at line 272 col 19 changed to asid_c
-\* Procedure variable asid of procedure try_to_unmap at line 320 col 19 changed to asid_t
-\* Parameter task of procedure new_context at line 220 col 23 changed to task_
-\* Parameter task of procedure check_and_switch_context at line 271 col 36 changed to task_c
+\* BEGIN TRANSLATION
+\* Label flush_context of procedure flush_context at line 188 col 9 changed to flush_context_
+\* Label check_update_reserved_asid of procedure check_update_reserved_asid at line 212 col 9 changed to check_update_reserved_asid_
+\* Label new_context of procedure new_context at line 230 col 9 changed to new_context_
+\* Label check_and_switch_context of procedure check_and_switch_context at line 282 col 9 changed to check_and_switch_context_
+\* Label tlb_flush_pending of procedure check_and_switch_context at line 307 col 9 changed to tlb_flush_pending_
+\* Label ttu of process ttu at line 341 col 9 changed to ttu_
+\* Procedure variable asid of procedure flush_context at line 185 col 19 changed to asid_
+\* Procedure variable cpu of procedure flush_context at line 185 col 25 changed to cpu_
+\* Procedure variable cpus of procedure flush_context at line 185 col 30 changed to cpus_
+\* Procedure variable asid of procedure new_context at line 227 col 19 changed to asid_n
+\* Procedure variable newasid of procedure new_context at line 227 col 25 changed to newasid_
+\* Procedure variable asid of procedure check_and_switch_context at line 278 col 19 changed to asid_c
+\* Procedure variable asid of procedure try_to_unmap at line 323 col 19 changed to asid_t
+\* Parameter task of procedure new_context at line 226 col 23 changed to task_
+\* Parameter task of procedure check_and_switch_context at line 277 col 36 changed to task_c
 CONSTANT defaultInitValue
 VARIABLES tlb, pte, active_mm, cpu_asid_lock, asid_generation, asid_map, 
           active_asids, reserved_asids, tlb_flush_pending, cur_idx, 
@@ -1006,7 +1009,8 @@ tlb_flush_pending_(self) == /\ pc[self] = "tlb_flush_pending_"
                                   THEN /\ tlb_flush_pending' = [tlb_flush_pending EXCEPT ![self] = FALSE]
                                        /\ IF CnP
                                              THEN /\ tlb' = {MakeTlbEntry(ActiveTask(c), ActiveAsid(c), c) :
-                                                                  c \in {c1 \in DOMAIN active_mm : ActiveTask(c1) # 0}}
+                                                                  c \in {c1 \in DOMAIN active_mm :
+                                                                     ActiveTask(c1) # 0 /\ pte[ActiveTask(c1)] = "mapped"}}
                                              ELSE /\ tlb' = {t \in tlb : t.cpu # self \/ t.task = ActiveTask(self)}
                                   ELSE /\ TRUE
                                        /\ UNCHANGED << tlb, tlb_flush_pending >>
@@ -1180,5 +1184,5 @@ Next == ttu
 
 Spec == Init /\ [][Next]_vars
 
-\* END TRANSLATION - the hash of the generated TLA code (remove to silence divergence warnings): TLA-071a3790d26807e2a4906e2ce2f9bf7a
+\* END TRANSLATION
 ==============================================================================
