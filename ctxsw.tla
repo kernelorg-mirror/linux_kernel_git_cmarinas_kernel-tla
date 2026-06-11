@@ -172,14 +172,20 @@ procedure context_switch(prev, next)
 cs1:	oldmm := task[prev].active_mm;
 	if (task[next].mm = "null") {
 		task[next].active_mm := oldmm;
-		mmgrab(oldmm);
+		\* mmgrab() is skipped when the lazy active_mm reference is
+		\* transferred directly from a kernel thread (cs2 below)
+		if (task[prev].mm # "null")
+			mmgrab(oldmm);
 	} else {
 		switch_mm(task[next].mm);
 	};
 
 cs2:	if (task[prev].mm = "null") {
 		task[prev].active_mm := "null";
-		prev_mm[task[self].cpu] := oldmm;
+		\* mmdrop() (via finish_task_switch) only if the reference
+		\* wasn't transferred to next in cs1, i.e. next.mm # "null"
+		if (task[next].mm # "null")
+			prev_mm[task[self].cpu] := oldmm;
 	};
 
 cs3:	switch_to(prev, next);
@@ -450,7 +456,10 @@ cs1(self) == /\ pc[self] = "cs1"
              /\ oldmm' = [oldmm EXCEPT ![self] = task[prev[self]].active_mm]
              /\ IF task[next[self]].mm = "null"
                    THEN /\ task' = [task EXCEPT ![next[self]].active_mm = oldmm'[self]]
-                        /\ mm' = [mm EXCEPT ![oldmm'[self]].mm_count = mm[oldmm'[self]].mm_count + 1]
+                        /\ IF task'[prev[self]].mm # "null"
+                              THEN /\ mm' = [mm EXCEPT ![oldmm'[self]].mm_count = mm[oldmm'[self]].mm_count + 1]
+                              ELSE /\ TRUE
+                                   /\ mm' = mm
                         /\ UNCHANGED proc_mm
                    ELSE /\ proc_mm' = [proc_mm EXCEPT ![task[self].cpu] = task[next[self]].mm]
                         /\ UNCHANGED << task, mm >>
@@ -461,7 +470,10 @@ cs1(self) == /\ pc[self] = "cs1"
 cs2(self) == /\ pc[self] = "cs2"
              /\ IF task[prev[self]].mm = "null"
                    THEN /\ task' = [task EXCEPT ![prev[self]].active_mm = "null"]
-                        /\ prev_mm' = [prev_mm EXCEPT ![task'[self].cpu] = oldmm[self]]
+                        /\ IF task'[next[self]].mm # "null"
+                              THEN /\ prev_mm' = [prev_mm EXCEPT ![task'[self].cpu] = oldmm[self]]
+                              ELSE /\ TRUE
+                                   /\ UNCHANGED prev_mm
                    ELSE /\ TRUE
                         /\ UNCHANGED << task, prev_mm >>
              /\ pc' = [pc EXCEPT ![self] = "cs3"]
