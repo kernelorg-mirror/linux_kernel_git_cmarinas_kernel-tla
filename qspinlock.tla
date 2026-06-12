@@ -186,10 +186,12 @@ locked:	\* claim the lock
 	};
 
 	\* either somebody is queued behind us or pending is set
+	\* set_locked(): expose the window where a concurrent locker can
+	\* observe locked set with the tail still populated and queue behind us
 sp21:	qspinlock[lock].locked := TRUE;
 
 	\* contended path; wait for next if not observed yet, release
-	if (next = NODE_ZERO) {
+sp22:	if (next = NODE_ZERO) {
 		await mcs_lock[node].next # NODE_ZERO;
 		next := mcs_lock[node].next;
 	};
@@ -264,9 +266,9 @@ Perms   == Permutations(CPUS)
 VARIABLES lock_, val_, lock_s, lock_sp, lock, val, old, next, prev, node, idx, 
           cnt, priority_level
 
-vars == << qspinlock, mcs_lock, priority, ret_trylock, pc, stack, lock_, val_, 
-           lock_s, lock_sp, lock, val, old, next, prev, node, idx, cnt, 
-           priority_level >>
+global_vars == << mcs_lock, qspinlock, priority, ret_trylock >>
+local_vars == << lock, priority_level, prev, next, lock_sp, val, node, idx, cnt, val_, lock_, old, lock_s >>
+vars == << global_vars, local_vars, pc, stack >>
 
 ProcSet == (THREADS)
 
@@ -530,6 +532,12 @@ locked(self) == /\ pc[self] = "locked" /\ ProcessEnabled(self)
 
 sp21(self) == /\ pc[self] = "sp21" /\ ProcessEnabled(self)
               /\ qspinlock' = [qspinlock EXCEPT ![lock[self]].locked = TRUE]
+              /\ pc' = [pc EXCEPT ![self] = "sp22"]
+              /\ UNCHANGED << mcs_lock, priority, ret_trylock, stack, lock_, 
+                              val_, lock_s, lock_sp, lock, val, old, next, 
+                              prev, node, idx, cnt, priority_level >>
+
+sp22(self) == /\ pc[self] = "sp22" /\ ProcessEnabled(self)
               /\ IF next[self] = NODE_ZERO
                     THEN /\ mcs_lock[node[self]].next # NODE_ZERO
                          /\ next' = [next EXCEPT ![self] = mcs_lock[node[self]].next]
@@ -537,9 +545,9 @@ sp21(self) == /\ pc[self] = "sp21" /\ ProcessEnabled(self)
                          /\ next' = next
               /\ mcs_lock' = [mcs_lock EXCEPT ![next'[self]].locked = TRUE]
               /\ pc' = [pc EXCEPT ![self] = "release"]
-              /\ UNCHANGED << priority, ret_trylock, stack, lock_, val_, 
-                              lock_s, lock_sp, lock, val, old, prev, node, idx, 
-                              cnt, priority_level >>
+              /\ UNCHANGED << qspinlock, priority, ret_trylock, stack, lock_, 
+                              val_, lock_s, lock_sp, lock, val, old, prev, 
+                              node, idx, cnt, priority_level >>
 
 release(self) == /\ pc[self] = "release" /\ ProcessEnabled(self)
                  /\ mcs_lock' = [mcs_lock EXCEPT ![McsNode(self[1], 1)].count = mcs_lock[McsNode(self[1], 1)].count - 1]
@@ -561,7 +569,7 @@ spin_lock_slowpath(self) == sp1(self) \/ sp1_1(self) \/ sp1_2(self)
                                \/ queue(self) \/ sp11(self) \/ sp13(self)
                                \/ sp14(self) \/ sp15(self) \/ sp16(self)
                                \/ sp18(self) \/ locked(self) \/ sp21(self)
-                               \/ release(self)
+                               \/ sp22(self) \/ release(self)
 
 t1(self) == /\ pc[self] = "t1" /\ ProcessEnabled(self)
             /\ priority_level' = [priority_level EXCEPT ![self] = priority[self[1]]]
